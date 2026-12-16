@@ -130,6 +130,7 @@ The tool will:
 | `-piper-model`| | *Auto-detected* | Custom path to Piper `.onnx` model |
 | `-kokoro-url` | | `http://localhost:8880/v1/audio/speech` | Custom Kokoro API endpoint |
 | `-proxy` | | | HTTP proxy URL for Edge-TTS requests |
+| `--pronunciations` | | | Pronunciation dictionary file (CLI only, see below) |
 
 ---
 
@@ -175,6 +176,27 @@ The tool will:
 ./epubaudio -synth edge -voice es-ES-AlvaroNeural book.epub
 ```
 
+#### Fix How Names Are Pronounced
+
+Names the TTS voice keeps getting wrong can be corrected with a plain-text
+dictionary, one correction per line as `original = how it sounds`:
+
+```text
+# pronunciations.txt
+Gaizka = gaisca
+Mónica Ojeda = mónica ojeda
+```
+
+```bash
+./epubaudio --pronunciations pronunciations.txt -chapters all book.epub
+```
+
+Blank lines and `#` comments are ignored. Matching is case-insensitive and
+whole-word only, and multi-word expressions win over single words. The
+dictionary is part of the audio cache key, so fixing a correction and
+reconverting never serves the old audio. CLI only for now; the web interface
+ignores the flag.
+
 #### Discover Available Voices per Engine
 ```bash
 # List macOS installed voices
@@ -212,6 +234,9 @@ epubaudio/
 │   ├── chunker/                # Intelligent sentence/paragraph text chunker
 │   │   ├── chunker.go
 │   │   └── chunker_test.go
+│   ├── pronunciation/          # Plain-text pronunciation dictionary
+│   │   ├── pronunciation.go
+│   │   └── pronunciation_test.go
 │   ├── tts/                    # Pluggable TTS backend abstraction
 │   │   ├── engine.go           # Synthesizer and VoiceProvider interfaces
 │   │   ├── edge.go             # Microsoft Edge-TTS engine
@@ -223,7 +248,8 @@ epubaudio/
 │   │   ├── packager.go
 │   │   └── packager_test.go
 │   └── converter/              # Pipeline orchestrator (workers, cache, progress)
-│       └── converter.go
+│       ├── converter.go
+│       └── converter_test.go
 ├── go.mod
 └── go.sum
 ```

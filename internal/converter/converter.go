@@ -12,6 +12,7 @@ import (
 	"epubaudio/internal/audio"
 	"epubaudio/internal/chunker"
 	"epubaudio/internal/model"
+	"epubaudio/internal/pronunciation"
 	"epubaudio/internal/tts"
 )
 
@@ -26,7 +27,7 @@ const (
 
 // ProgressEvent represents progress updates during conversion.
 type ProgressEvent struct {
-	Stage         string `json:"stage"`         // "start", "chapter_start", "chunk_done", "chapter_done", "packaging", "done"
+	Stage         string `json:"stage"` // "start", "chapter_start", "chunk_done", "chapter_done", "packaging", "done"
 	ChapterIndex  int    `json:"chapterIndex"`
 	ChapterTitle  string `json:"chapterTitle"`
 	CurrentChunk  int    `json:"currentChunk"`
@@ -43,11 +44,15 @@ type Config struct {
 	Packager    *audio.Packager
 	TTSOptions  tts.Options
 	CacheDir    string
-	Workers     int
-	KeepTemp    bool
-	Format      OutputFormat
-	OutputPath  string
-	OnProgress  func(ProgressEvent)
+	// Pronunciations, when set, is applied to each chapter's text before
+	// chunking, and its hash becomes part of the audio cache file names so
+	// reconverting with different corrections never reuses stale audio.
+	Pronunciations *pronunciation.Dictionary
+	Workers        int
+	KeepTemp       bool
+	Format         OutputFormat
+	OutputPath     string
+	OnProgress     func(ProgressEvent)
 }
 
 // Converter coordinates EPUB chapters, text chunking, TTS synthesis, and audio packaging.
@@ -123,7 +128,13 @@ func (c *Converter) Convert(ctx context.Context, book *model.Book, chapterIndice
 		default:
 		}
 
-		chunks := c.cfg.Chunker.Split(ch.Text)
+		// Apply pronunciation corrections before chunking, so no chunk
+		// boundary can split a corrected expression.
+		text := ch.Text
+		if c.cfg.Pronunciations != nil {
+			text = c.cfg.Pronunciations.Apply(text)
+		}
+		chunks := c.cfg.Chunker.Split(text)
 		numChunks := len(chunks)
 		if numChunks == 0 {
 			numChunks = 1
@@ -201,7 +212,7 @@ func (c *Converter) Convert(ctx context.Context, book *model.Book, chapterIndice
 }
 
 func (c *Converter) synthesizeChapter(ctx context.Context, ch model.Chapter, chunks []string, chapNum, totalChaps int) (string, error) {
-	chapterFinalPath := filepath.Join(c.cfg.CacheDir, fmt.Sprintf("chapter_%04d.mp3", ch.Index))
+	chapterFinalPath := c.chapterCachePath(ch.Index)
 
 	// Check if already completely synthesized (resumable)
 	if fi, err := os.Stat(chapterFinalPath); err == nil && fi.Size() > 1000 {
@@ -248,7 +259,7 @@ func (c *Converter) synthesizeChapter(ctx context.Context, ch model.Chapter, chu
 
 	jobs := make(chan chunkJob, len(chunks))
 	for idx, chunkText := range chunks {
-		chunkFile := filepath.Join(c.cfg.CacheDir, fmt.Sprintf("chapter_%04d_chunk_%03d.mp3", ch.Index, idx))
+		chunkFile := c.chunkCachePath(ch.Index, idx)
 		chunkPaths[idx] = chunkFile
 		jobs <- chunkJob{index: idx, text: chunkText, path: chunkFile}
 	}
@@ -325,6 +336,28 @@ func (c *Converter) synthesizeChapter(ctx context.Context, ch model.Chapter, chu
 	}
 
 	return chapterFinalPath, nil
+}
+
+// cacheSuffix distinguishes cached audio synthesized with a pronunciation
+// dictionary from audio synthesized without one, or with a different one.
+// Without a dictionary it is empty and cache file names are unchanged.
+func (c *Converter) cacheSuffix() string {
+	hash := c.cfg.Pronunciations.Hash()
+	if hash == "" {
+		return ""
+	}
+	if len(hash) > 12 {
+		hash = hash[:12]
+	}
+	return "_pron-" + hash
+}
+
+func (c *Converter) chapterCachePath(chapterIndex int) string {
+	return filepath.Join(c.cfg.CacheDir, fmt.Sprintf("chapter_%04d%s.mp3", chapterIndex, c.cacheSuffix()))
+}
+
+func (c *Converter) chunkCachePath(chapterIndex, chunkIndex int) string {
+	return filepath.Join(c.cfg.CacheDir, fmt.Sprintf("chapter_%04d_chunk_%03d%s.mp3", chapterIndex, chunkIndex, c.cacheSuffix()))
 }
 
 func (c *Converter) determineOutputPath(book *model.Book) string {

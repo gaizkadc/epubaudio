@@ -18,6 +18,7 @@ import (
 	"epubaudio/internal/chunker"
 	"epubaudio/internal/converter"
 	"epubaudio/internal/model"
+	"epubaudio/internal/pronunciation"
 	"epubaudio/internal/reader"
 	"epubaudio/internal/server"
 	"epubaudio/internal/tts"
@@ -45,22 +46,23 @@ func (v *voiceListFlag) IsBoolFlag() bool {
 }
 
 var (
-	flagSynth      = flag.String("synth", "edge", "TTS engine: 'edge' (Edge-TTS), 'macos' (Apple say), 'piper' (Piper offline), or 'kokoro'")
-	flagVoice      = flag.String("voice", "", "TTS voice (e.g. 'es-ES-AlvaroNeural', 'Mónica (Spanish (Spain))', 'es_ES-davefx-medium')")
-	flagRate       = flag.String("rate", "+0%", "Speech rate adjustment (e.g. '+10%', '+20%', '-10%')")
-	flagFormat     = flag.String("format", "", "Output format: 'm4b', 'mp3', or 'dir'")
-	flagOutput     = flag.String("output", "", "Output file path or directory (shorthand -o)")
-	flagChapters   = flag.String("chapters", "", "Chapters to convert (e.g. 'all', '0,1,2', '1-5')")
-	flagList       = flag.Bool("list", false, "List detected chapters and exit")
-	flagVoices     voiceListFlag
-	flagWorkers    = flag.Int("workers", 2, "Number of concurrent TTS synthesis workers")
-	flagCacheDir   = flag.String("cache-dir", "", "Custom cache directory for audio chunks (enables resuming)")
-	flagKeepTemp   = flag.Bool("keep-temp", false, "Keep cached intermediate chunk files after completion")
-	flagProxy      = flag.String("proxy", "", "HTTP proxy for TTS requests (Edge-TTS)")
-	flagKokoroURL  = flag.String("kokoro-url", "", "Custom Kokoro API endpoint (default: http://localhost:8880/v1/audio/speech)")
-	flagPiperModel = flag.String("piper-model", "", "Custom path to Piper .onnx model file")
-	flagWeb        = flag.Bool("web", false, "Start web interface mode (browser UI)")
-	flagPort       = flag.String("port", "8080", "Port to listen on in web mode")
+	flagSynth          = flag.String("synth", "edge", "TTS engine: 'edge' (Edge-TTS), 'macos' (Apple say), 'piper' (Piper offline), or 'kokoro'")
+	flagVoice          = flag.String("voice", "", "TTS voice (e.g. 'es-ES-AlvaroNeural', 'Mónica (Spanish (Spain))', 'es_ES-davefx-medium')")
+	flagRate           = flag.String("rate", "+0%", "Speech rate adjustment (e.g. '+10%', '+20%', '-10%')")
+	flagFormat         = flag.String("format", "", "Output format: 'm4b', 'mp3', or 'dir'")
+	flagOutput         = flag.String("output", "", "Output file path or directory (shorthand -o)")
+	flagChapters       = flag.String("chapters", "", "Chapters to convert (e.g. 'all', '0,1,2', '1-5')")
+	flagList           = flag.Bool("list", false, "List detected chapters and exit")
+	flagVoices         voiceListFlag
+	flagWorkers        = flag.Int("workers", 2, "Number of concurrent TTS synthesis workers")
+	flagCacheDir       = flag.String("cache-dir", "", "Custom cache directory for audio chunks (enables resuming)")
+	flagKeepTemp       = flag.Bool("keep-temp", false, "Keep cached intermediate chunk files after completion")
+	flagProxy          = flag.String("proxy", "", "HTTP proxy for TTS requests (Edge-TTS)")
+	flagKokoroURL      = flag.String("kokoro-url", "", "Custom Kokoro API endpoint (default: http://localhost:8880/v1/audio/speech)")
+	flagPiperModel     = flag.String("piper-model", "", "Custom path to Piper .onnx model file")
+	flagPronunciations = flag.String("pronunciations", "", "Pronunciation dictionary file, one 'original = how it sounds' correction per line (CLI only)")
+	flagWeb            = flag.Bool("web", false, "Start web interface mode (browser UI)")
+	flagPort           = flag.String("port", "8080", "Port to listen on in web mode")
 )
 
 func init() {
@@ -89,12 +91,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  epubaudio -synth edge -voice es-ES-ElviraNeural book.epub\n")
 		fmt.Fprintf(os.Stderr, "  epubaudio -list-voices es                               # List Spanish voices\n")
 		fmt.Fprintf(os.Stderr, "  epubaudio -list-voices book.epub                        # Auto-detect language & list voices\n")
+		fmt.Fprintf(os.Stderr, "  epubaudio --pronunciations pronunciations.txt book.epub # Fix how names are read aloud\n")
 	}
 
 	flag.Parse()
 
 	// Web interface mode
 	if *flagWeb {
+		if *flagPronunciations != "" {
+			fmt.Println("⚠️  --pronunciations only applies to CLI conversions for now; the web interface ignores it.")
+		}
 		srv := server.New(server.Config{
 			Port:       *flagPort,
 			Proxy:      *flagProxy,
@@ -152,6 +158,19 @@ func main() {
 	}
 
 	docPath := args[0]
+
+	// Optional pronunciation dictionary: load it before doing any work so
+	// a malformed file fails fast instead of after synthesis has started.
+	var pronunciations *pronunciation.Dictionary
+	if *flagPronunciations != "" {
+		d, err := pronunciation.Load(*flagPronunciations)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+		pronunciations = d
+		fmt.Printf("🗣️  Pronunciations: %d correction(s) from %s\n", d.Len(), *flagPronunciations)
+	}
 
 	// 3. Open and parse document
 	fmt.Printf("📖 Reading document: %s\n", docPath)
@@ -258,11 +277,12 @@ func main() {
 			Voice: voice,
 			Rate:  *flagRate,
 		},
-		CacheDir:   *flagCacheDir,
-		Workers:    *flagWorkers,
-		KeepTemp:   *flagKeepTemp,
-		Format:     outputFormat,
-		OutputPath: *flagOutput,
+		CacheDir:       *flagCacheDir,
+		Pronunciations: pronunciations,
+		Workers:        *flagWorkers,
+		KeepTemp:       *flagKeepTemp,
+		Format:         outputFormat,
+		OutputPath:     *flagOutput,
 		OnProgress: func(ev converter.ProgressEvent) {
 			fi, err := os.Stdout.Stat()
 			isTerminal := err == nil && (fi.Mode()&os.ModeCharDevice) != 0
